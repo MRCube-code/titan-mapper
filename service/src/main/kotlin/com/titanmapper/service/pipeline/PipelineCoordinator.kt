@@ -203,7 +203,10 @@ class PipelineCoordinator @Inject constructor(
                 if (autoSwitch) com.titanmapper.core.model.ProfileResolver.resolve(all, null, pkg)
                 else all.firstOrNull { it.isActive }
             }
-            .distinctUntilChanged { a, b -> a?.id == b?.id }
+            // Compare the whole profile, not just its id: comparing ids dropped every edit to the
+            // ACTIVE profile (a binding added/changed/toggled keeps the same id), so the engine kept
+            // its old BindingIndex and new bindings were never "bound" until the mapper restarted.
+            .distinctUntilChanged { a, b -> a == b }
 
     private fun handleEvent(event: RawInputEvent) {
         bus.noteConsumed()
