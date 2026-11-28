@@ -62,6 +62,15 @@ interface CapabilityMonitor {
 /** Hot stream of normalized input events for diagnostics, the macro recorder and overlay preview. */
 interface InputEventStream {
     val events: SharedFlow<RawInputEvent>
+
+    /**
+     * True while the binding editor is waiting for the user to press a key/button to bind. Capture
+     * tiers use it to swallow a mouse's Back/Forward side buttons for that moment, so registering
+     * them doesn't also navigate the phone back/forward and wreck the editing session.
+     */
+    val isCapturing: Boolean
+
+    fun setCapturing(armed: Boolean)
 }
 
 data class LatencyStats(
