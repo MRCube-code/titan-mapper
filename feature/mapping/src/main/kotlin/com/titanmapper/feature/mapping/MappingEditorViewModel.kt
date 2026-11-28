@@ -78,11 +78,19 @@ class MappingEditorViewModel @Inject constructor(
     private val repository: ProfileRepository,
     private val macroRepository: MacroRepository,
     private val pluginRegistry: PluginRegistry,
-    inputEventStream: com.titanmapper.service.api.InputEventStream
+    private val inputEventStream: com.titanmapper.service.api.InputEventStream
 ) : ViewModel() {
 
     /** Same live stream the Diagnostics screen reads; the binding editor listens to it to learn which key/button was pressed. */
     val inputEvents: kotlinx.coroutines.flow.SharedFlow<com.titanmapper.core.model.RawInputEvent> = inputEventStream.events
+
+    /** Tells the capture tiers the editor is waiting for a press (so Back/Forward side buttons are swallowed, not navigated). */
+    fun setCapturing(armed: Boolean) = inputEventStream.setCapturing(armed)
+
+    override fun onCleared() {
+        inputEventStream.setCapturing(false)
+        super.onCleared()
+    }
 
     private val profileId: String = checkNotNull(savedStateHandle["profileId"])
     private val editingId = MutableStateFlow<String?>(null)

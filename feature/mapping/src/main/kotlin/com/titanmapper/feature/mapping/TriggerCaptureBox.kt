@@ -104,11 +104,17 @@ fun PressToCaptureBox(
     events: kotlinx.coroutines.flow.Flow<com.titanmapper.core.model.RawInputEvent>,
     modifier: Modifier = Modifier,
     onKey: (KeyCode) -> Unit,
-    onButton: (com.titanmapper.core.model.MouseButton) -> Unit
+    onButton: (com.titanmapper.core.model.MouseButton) -> Unit,
+    onArmedChange: (Boolean) -> Unit = {}
 ) {
     var armed by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val latestOnKey by androidx.compose.runtime.rememberUpdatedState(onKey)
     val latestOnButton by androidx.compose.runtime.rememberUpdatedState(onButton)
+    val latestOnArmed by androidx.compose.runtime.rememberUpdatedState(onArmedChange)
+    androidx.compose.runtime.DisposableEffect(armed) {
+        latestOnArmed(armed)
+        onDispose { if (armed) latestOnArmed(false) }
+    }
     androidx.compose.runtime.LaunchedEffect(armed) {
         if (!armed) return@LaunchedEffect
         val hit = events.first {

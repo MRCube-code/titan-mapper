@@ -63,16 +63,14 @@ class TitanAccessibilityService : AccessibilityService() {
         // Many mice report M4/M5 as a literal KEYCODE_BACK/KEYCODE_FORWARD KeyEvent rather than a
         // button-press MotionEvent (AccessibilityService never receives generic motion events at
         // all, so that path is unavailable here regardless -- a real, honest limitation of this
-        // tier, not a bug). KEYCODE_BACK is also the phone's real Back action, so this is only
-        // ever treated as a mouse button when the originating device actually reports a mouse
-        // source; every other KEYCODE_BACK/FORWARD (hardware key, nav bar, gesture) is left alone.
-        val device = android.view.InputDevice.getDevice(event.deviceId)
-        val fromMouse = device != null && (
-            device.supportsSource(android.view.InputDevice.SOURCE_MOUSE) ||
-                device.supportsSource(android.view.InputDevice.SOURCE_MOUSE_RELATIVE)
-            )
-        if (fromMouse && (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_FORWARD)) {
-            return handleMouseButtonAsKeyEvent(event)
+        // tier, not a bug). KEYCODE_BACK is also the phone's real Back action, so it is only
+        // treated as a mouse button when [MouseSideButtons] says it came from a mouse -- including a
+        // mouse whose side buttons arrive on a separate keyboard-type node of the same product,
+        // which the old "device itself reports a mouse source" rule missed (so such a mouse's
+        // Back navigated and its Forward was dropped). Real phone Back is left alone.
+        val sideButton = com.titanmapper.service.input.MouseSideButtons.buttonFor(event)
+        if (sideButton != null) {
+            return handleMouseButtonAsKeyEvent(event, sideButton)
         }
 
         val keyCode = AndroidKeyCodeTranslator.fromAndroid(event.keyCode)
@@ -110,13 +108,12 @@ class TitanAccessibilityService : AccessibilityService() {
         return true
     }
 
-    private fun handleMouseButtonAsKeyEvent(event: KeyEvent): Boolean {
-        val button = if (event.keyCode == KeyEvent.KEYCODE_BACK) com.titanmapper.core.model.MouseButton.BACK
-        else com.titanmapper.core.model.MouseButton.FORWARD
-
+    private fun handleMouseButtonAsKeyEvent(event: KeyEvent, button: com.titanmapper.core.model.MouseButton): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (event.repeatCount > 0) return event.keyCode in consumedMouseButtonKeys
-            if (!controller.isButtonBound(button)) return false
+            // Also swallow (and publish) while the binding editor is waiting for a press, so
+            // registering Back/Forward doesn't navigate the phone and break the editing session.
+            if (!controller.isButtonBound(button) && !bus.isCapturing) return false
             consumedMouseButtonKeys += event.keyCode
         } else {
             if (event.keyCode !in consumedMouseButtonKeys) return false

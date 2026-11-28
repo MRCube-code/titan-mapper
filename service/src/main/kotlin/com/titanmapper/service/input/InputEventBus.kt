@@ -36,6 +36,10 @@ class InputEventBus @Inject constructor() : InputEventStream {
     )
     override val events: SharedFlow<RawInputEvent> get() = _events
 
+    @Volatile private var capturing = false
+    override val isCapturing: Boolean get() = capturing
+    override fun setCapturing(armed: Boolean) { capturing = armed }
+
     private val published = AtomicLong(0)
     private val consumed = AtomicLong(0)
     private val _dropped = AtomicLong(0)

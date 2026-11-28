@@ -116,6 +116,7 @@ fun MappingEditorRoute(
             macros = state.macros,
             plugins = state.plugins,
             inputEvents = viewModel.inputEvents,
+            onCaptureArmed = { viewModel.setCapturing(it) },
             newId = { viewModel.newBindingId() },
             conflictCheck = { trigger -> viewModel.conflictingBindingName(trigger, existing?.id) },
             onSave = { viewModel.onEvent(MappingEditorUiEvent.SaveBinding(it)) },

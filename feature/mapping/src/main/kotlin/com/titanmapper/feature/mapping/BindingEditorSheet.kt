@@ -73,6 +73,7 @@ fun BindingEditorSheet(
     macros: List<MacroDefinition>,
     plugins: List<PluginInfo>,
     inputEvents: kotlinx.coroutines.flow.Flow<com.titanmapper.core.model.RawInputEvent>,
+    onCaptureArmed: (Boolean) -> Unit,
     newId: () -> String,
     conflictCheck: (InputTrigger) -> String?,
     onSave: (Binding) -> Unit,
@@ -122,6 +123,7 @@ fun BindingEditorSheet(
                 TriggerKind.KEY -> PressToCaptureBox(
                     label = capturedKey?.displayName() ?: "Tap here, then press a key or mouse button",
                     events = inputEvents,
+                    onArmedChange = onCaptureArmed,
                     onKey = { capturedKey = it },
                     onButton = { mouseButton = it; triggerKind = TriggerKind.MOUSE }
                 )
@@ -135,6 +137,7 @@ fun BindingEditorSheet(
                     PressToCaptureBox(
                         label = capturedKey?.displayName() ?: "Tap here, then press the final key",
                         events = inputEvents,
+                        onArmedChange = onCaptureArmed,
                         onKey = { capturedKey = it },
                         onButton = { }
                     )
@@ -168,6 +171,7 @@ fun BindingEditorSheet(
                     PressToCaptureBox(
                         label = injectKey.displayName() + " (tap, then press a key or mouse button to change)",
                         events = inputEvents,
+                        onArmedChange = onCaptureArmed,
                         onKey = { injectKey = it },
                         onButton = { outMouseButton = it; actionKind = ActionKind.MOUSE_INJECT }
                     )

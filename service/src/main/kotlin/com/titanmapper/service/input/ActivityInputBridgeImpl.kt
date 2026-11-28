@@ -41,10 +41,10 @@ import javax.inject.Singleton
  * keyCode `KEYCODE_BACK`/`KEYCODE_FORWARD` instead of button-press MotionEvents -- not something
  * [AndroidKeyCodeTranslator] can map, since `KEYCODE_BACK` is also the phone's real Back action
  * (hardware key, 3-button nav, back gesture). Swallowing every `KEYCODE_BACK` globally would
- * break navigation app-wide, so this is disambiguated by the originating device's reported
- * source: only a `KEYCODE_BACK`/`KEYCODE_FORWARD` that actually came from a mouse-sourced device
- * is treated as the M4/M5 mouse button it is; everything else is left as ordinary Back/Forward
- * navigation and never touched.
+ * break navigation app-wide, so [MouseSideButtons] disambiguates: a `KEYCODE_BACK`/`KEYCODE_FORWARD`
+ * is the M4/M5 mouse button when it comes from a mouse -- including a mouse whose side buttons
+ * arrive on a separate keyboard-type node of the same product -- and is otherwise left as ordinary
+ * navigation. Such a button is only consumed when bound or while the binding editor is capturing.
  */
 @Singleton
 class ActivityInputBridgeImpl @Inject constructor(
@@ -52,26 +52,38 @@ class ActivityInputBridgeImpl @Inject constructor(
     private val controller: ServiceController
 ) : ActivityInputBridge {
 
-    override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (event.repeatCount > 0 && event.action == KeyEvent.ACTION_DOWN) {
-            // OS auto-repeat: let the engine's own repeat state machine own this, don't double-feed it.
-            return false
-        }
+    /** Mouse side buttons whose DOWN we consumed, so the matching UP (and repeats) are consumed too. */
+    private val consumedSideButtons = java.util.Collections.synchronizedSet(HashSet<MouseButton>())
 
-        if (isMouseSourced(event.device) && (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_FORWARD)) {
-            val button = if (event.keyCode == KeyEvent.KEYCODE_BACK) MouseButton.BACK else MouseButton.FORWARD
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        val sideButton = MouseSideButtons.buttonFor(event)
+        if (sideButton != null) {
+            val down = event.action == KeyEvent.ACTION_DOWN
+            if (down && event.repeatCount > 0) return sideButton in consumedSideButtons
             bus.publish(
                 RawInputEvent.Button(
                     deviceFingerprint = fingerprint(event.device),
                     monotonicNanos = System.nanoTime(),
                     sourceTier = CaptureTier.STANDARD,
-                    button = button,
-                    action = if (event.action == KeyEvent.ACTION_DOWN) KeyAction.DOWN else KeyAction.UP
+                    button = sideButton,
+                    action = if (down) KeyAction.DOWN else KeyAction.UP
                 )
             )
-            // Never consume this one: a real hardware/gesture Back press must keep working even
-            // when a mouse happens to also be connected, and the mapped *output* (if any) is
-            // produced downstream by the dispatch sink, not by swallowing the raw OS key here.
+            // Consume only when this button is bound, or while the binding editor is waiting for
+            // the user to press something to bind -- otherwise registering Back/Forward in the
+            // editor also navigated back/forward and destroyed the editing session. Anything else
+            // (an unbound side button, a real phone Back) is left alone so navigation keeps working.
+            return if (down) {
+                val consume = controller.isButtonBound(sideButton) || bus.isCapturing
+                if (consume) consumedSideButtons += sideButton
+                consume
+            } else {
+                consumedSideButtons.remove(sideButton)
+            }
+        }
+
+        if (event.repeatCount > 0 && event.action == KeyEvent.ACTION_DOWN) {
+            // OS auto-repeat: let the engine's own repeat state machine own this, don't double-feed it.
             return false
         }
 
