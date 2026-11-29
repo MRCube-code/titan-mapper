@@ -69,14 +69,32 @@ class InputEventBus @Inject constructor() : InputEventStream {
     private val lastSideEventNanos =
         java.util.concurrent.atomic.AtomicLongArray(2 * com.titanmapper.core.model.MouseButton.entries.size)
 
+    /** Capture tier that produced the event remembered in [lastSideEventNanos], per slot. */
+    private val lastSideEventTier =
+        java.util.concurrent.atomic.AtomicIntegerArray(2 * com.titanmapper.core.model.MouseButton.entries.size)
+
+    /**
+     * A duplicate is the SAME press reported by a DIFFERENT capture path (app window vs Shizuku evdev)
+     * within a few ms. Two events from the same path are never duplicates: a gamer can click M4/M5
+     * faster than the old tier-blind 100 ms window and every second click was being thrown away.
+     * A dropped duplicate does not refresh the remembered event.
+     */
     private fun isDuplicateSideButton(event: RawInputEvent.Button): Boolean {
         if (event.button != com.titanmapper.core.model.MouseButton.BACK &&
             event.button != com.titanmapper.core.model.MouseButton.FORWARD
         ) return false
         val slot = event.button.ordinal * 2 + if (event.action == com.titanmapper.core.model.KeyAction.DOWN) 1 else 0
         val now = System.nanoTime()
-        val previous = lastSideEventNanos.getAndSet(slot, now)
-        return previous != 0L && now - previous < SIDE_BUTTON_DEDUPE_NANOS
+        val tier = event.sourceTier.ordinal
+        val previous = lastSideEventNanos.get(slot)
+        val duplicate = previous != 0L &&
+            lastSideEventTier.get(slot) != tier &&
+            now - previous < SIDE_BUTTON_DEDUPE_NANOS
+        if (!duplicate) {
+            lastSideEventNanos.set(slot, now)
+            lastSideEventTier.set(slot, tier)
+        }
+        return duplicate
     }
 
     private companion object {

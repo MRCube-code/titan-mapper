@@ -48,17 +48,24 @@ class ShizukuEvdevReader(
     private val processes = java.util.Collections.synchronizedSet(HashSet<Process>())
     private var job: Job? = null
 
-    /** @return true if at least one mouse node is being streamed. */
-    suspend fun start(): Boolean = withContext(Dispatchers.IO) {
+    /** True while at least one node is still being streamed. */
+    val isRunning: Boolean get() = job?.isActive == true
+
+    /**
+     * @param quiet suppress the failure messages (used by the periodic retry so an unplugged mouse
+     * doesn't fill the event log).
+     * @return true if at least one mouse node is being streamed.
+     */
+    suspend fun start(quiet: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         if (job?.isActive == true) return@withContext true
         val nodes = try {
-            listMouseNodes()
+            listMouseNodes(quiet)
         } catch (t: Throwable) {
-            log("Couldn't list input devices through Shizuku: ${t.javaClass.simpleName}: ${t.message}")
+            if (!quiet) log("Couldn't list input devices through Shizuku: ${t.javaClass.simpleName}: ${t.message}")
             return@withContext false
         }
         if (nodes.isEmpty()) {
-            log("No mouse input node found. M4/M5 are only seen while Titan Mapper is open.")
+            if (!quiet) log("No mouse input node found. M4/M5 are only seen while Titan Mapper is open.")
             return@withContext false
         }
         job = scope.launch { nodes.map { node -> launch { stream(node) } }.joinAll() }
@@ -95,7 +102,7 @@ class ShizukuEvdevReader(
         }
     }
 
-    private fun listMouseNodes(): List<Node> {
+    private fun listMouseNodes(quiet: Boolean = false): List<Node> {
         val (procOut, procErr) = run("cat /proc/bus/input/devices")
         var seen = emptyList<String>()
         if (procOut.isNotBlank()) {
@@ -109,7 +116,7 @@ class ShizukuEvdevReader(
         val (nodes, all) = parseGetevent(getOut)
         if (nodes.isNotEmpty()) return nodes
         if (all.isNotEmpty()) seen = all
-        log(
+        if (!quiet) log(
             "Couldn't find the mouse. /proc/bus/input/devices: " +
                 (if (procOut.isBlank()) "unreadable (${procErr.ifEmpty { "empty" }})" else "no pointing device") +
                 "; getevent -p: " +

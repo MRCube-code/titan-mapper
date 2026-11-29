@@ -256,8 +256,26 @@ class PipelineCoordinator @Inject constructor(
         eventLog.log(LogLevel.INFO, "Profile", "Active profile: ${profile?.name ?: "none"}")
     }
 
+    private var lastEvdevAttemptNanos = 0L
+
+    /**
+     * Keeps M4/M5 capture alive: the evdev reader is only started once when the mapper starts, so
+     * if Shizuku wasn't running yet then, or the reader's node later died (a 2.4G mouse sleeping /
+     * reconnecting), M4/M5 silently stopped working until the mapper was restarted. Retry every 15 s.
+     */
+    private suspend fun maintainEvdevReader(backend: TierBackend) {
+        if (evdevReader.isRunning) return
+        val now = System.nanoTime()
+        if (now - lastEvdevAttemptNanos < 15_000_000_000L) return
+        lastEvdevAttemptNanos = now
+        val shizukuOk = shizukuTier.isReady() ||
+            (backend.tier != CaptureTier.SHIZUKU && shizukuTier.startIfPermitted())
+        if (shizukuOk) evdevReader.start(quiet = true)
+    }
+
     private suspend fun handleHealthCheck() {
         val backend = activeBackend ?: return
+        maintainEvdevReader(backend)
         if (backend.isHealthy()) return
         val requested = _state.value.requestedTier
         val lower = PermissionTier.entries.filter { it.level < requested.level }.maxByOrNull { it.level }
