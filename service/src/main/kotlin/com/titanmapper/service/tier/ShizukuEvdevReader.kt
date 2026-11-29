@@ -33,6 +33,9 @@ import java.io.DataInputStream
  * keys), so it can't double up with the other capture paths; the bus also drops a Back/Forward
  * event repeated by two paths within a few milliseconds.
  *
+ * Finding the mouse: first `/proc/bus/input/devices`; some ROMs (seen on a Redmi Note 13) deny the
+ * shell user that file, so it falls back to `getevent -p`, which reads the event nodes directly.
+ *
  * Limitation (honest): this only READS. It cannot stop Android also performing Back/Forward in
  * the foreground app. Suppressing the original needs an exclusive grab (EVIOCGRAB) plus re-injecting
  * everything else, which is a separate, riskier piece of work.
@@ -80,18 +83,45 @@ class ShizukuEvdevReader(
         return method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
     }
 
-    private fun listMouseNodes(): List<Node> {
-        val process = shell("cat /proc/bus/input/devices")
-        var errorText = ""
-        val text = try {
+    /** Runs a short command and returns (stdout, stderr). */
+    private fun run(command: String): Pair<String, String> {
+        val process = shell(command)
+        try {
             val out = process.inputStream.bufferedReader().readText()
-            if (out.isBlank()) errorText = process.errorStream.bufferedReader().readText().trim()
-            out
+            val err = process.errorStream.bufferedReader().readText().trim()
+            return out to err
         } finally {
             process.destroy()
         }
+    }
+
+    private fun listMouseNodes(): List<Node> {
+        val (procOut, procErr) = run("cat /proc/bus/input/devices")
+        var seen = emptyList<String>()
+        if (procOut.isNotBlank()) {
+            val (nodes, all) = parseProcDevices(procOut)
+            if (nodes.isNotEmpty()) return nodes
+            seen = all
+        }
+        // /proc/bus/input/devices unreadable (or no pointer in it): ask getevent, which opens the
+        // event nodes itself. 2>&1 so a permission error shows up in the text we log.
+        val (getOut, _) = run("getevent -p 2>&1")
+        val (nodes, all) = parseGetevent(getOut)
+        if (nodes.isNotEmpty()) return nodes
+        if (all.isNotEmpty()) seen = all
+        log(
+            "Couldn't find the mouse. /proc/bus/input/devices: " +
+                (if (procOut.isBlank()) "unreadable (${procErr.ifEmpty { "empty" }})" else "no pointing device") +
+                "; getevent -p: " +
+                (if (all.isNotEmpty()) "saw ${all.joinToString()}" else getOut.trim().take(300).ifEmpty { "no output" })
+        )
+        return emptyList()
+    }
+
+    /** @return (pointing devices, every device seen for diagnostics) from /proc/bus/input/devices text. */
+    private fun parseProcDevices(text: String): Pair<List<Node>, List<String>> {
         val nodes = mutableListOf<Node>()
-        val seen = mutableListOf<String>() // every device with an event node, for diagnostics
+        val seen = mutableListOf<String>()
         var name = ""; var vendor = 0; var product = 0; var handlers = ""; var rel = 0L
         for (line in (text + "\n\n").lines()) {
             when {
@@ -118,14 +148,52 @@ class ShizukuEvdevReader(
                 }
             }
         }
-        if (nodes.isEmpty()) {
-            log(
-                if (text.isBlank()) "Reading /proc/bus/input/devices through Shizuku returned nothing" +
-                    (if (errorText.isNotEmpty()) " ($errorText)" else "")
-                else "Input devices Shizuku can see: ${seen.joinToString().ifEmpty { "none with an event node" }}"
-            )
+        return nodes to seen
+    }
+
+    /**
+     * Parses `getevent -p`:
+     *   add device 2: /dev/input/event5
+     *     bus:      0003
+     *     vendor    1ea7
+     *     product   0066
+     *     name:     "2.4G Mouse"
+     *     events:
+     *       KEY (0001): 0110 0111 ...
+     *       REL (0002): 0000 0001 0008      (or names: REL_X REL_Y REL_WHEEL with -l)
+     */
+    private fun parseGetevent(text: String): Pair<List<Node>, List<String>> {
+        val nodes = mutableListOf<Node>()
+        val seen = mutableListOf<String>()
+        var path = ""; var name = ""; var vendor = 0; var product = 0; var pointer = false
+        fun flush() {
+            if (path.isNotEmpty()) {
+                seen += "${name.ifEmpty { "?" }}(${path.substringAfterLast('/')}${if (pointer) ",REL" else ""})"
+                if (pointer) nodes += Node(path, name.ifEmpty { path }, vendor, product)
+            }
+            path = ""; name = ""; vendor = 0; product = 0; pointer = false
         }
-        return nodes
+        for (raw in text.lines()) {
+            val line = raw.trim()
+            when {
+                line.startsWith("add device") -> {
+                    flush()
+                    path = line.substringAfter(": ", "").trim()
+                    if (!path.startsWith("/dev/input/event")) path = ""
+                }
+                line.startsWith("name:") -> name = line.substringAfter(":").trim().trim('"')
+                line.startsWith("vendor") -> vendor = line.substringAfter("vendor").trim().split(' ').firstOrNull()?.toIntOrNull(16) ?: 0
+                line.startsWith("product") -> product = line.substringAfter("product").trim().split(' ').firstOrNull()?.toIntOrNull(16) ?: 0
+                line.startsWith("REL") -> {
+                    val codes = line.substringAfter(":").trim().split(Regex("\\s+"))
+                    val hasX = "0000" in codes || "REL_X" in codes
+                    val hasY = "0001" in codes || "REL_Y" in codes
+                    if (hasX && hasY) pointer = true
+                }
+            }
+        }
+        flush()
+        return nodes to seen
     }
 
     private suspend fun stream(node: Node) {
