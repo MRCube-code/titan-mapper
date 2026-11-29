@@ -6,6 +6,7 @@ import com.titanmapper.core.model.DeviceFingerprint
 import com.titanmapper.core.model.KeyAction
 import com.titanmapper.core.model.MouseButton
 import com.titanmapper.core.model.RawInputEvent
+import com.titanmapper.core.model.ScrollDirection
 import com.titanmapper.service.input.InputDeviceMonitor
 import com.titanmapper.service.input.InputEventBus
 import kotlinx.coroutines.CoroutineScope
@@ -36,14 +37,28 @@ import java.io.DataInputStream
  * Finding the mouse: first `/proc/bus/input/devices`; some ROMs (seen on a Redmi Note 13) deny the
  * shell user that file, so it falls back to `getevent -p`, which reads the event nodes directly.
  *
- * Limitation (honest): this only READS. It cannot stop Android also performing Back/Forward in
- * the foreground app. Suppressing the original needs an exclusive grab (EVIOCGRAB) plus re-injecting
- * everything else, which is a separate, riskier piece of work.
+ * Default mode only READS, so Android also performs Back/Forward in the foreground app.
+ *
+ * Exclusive mode ([exclusive], Settings -> "Exclusive mouse"): [MouseGrabHelper] runs as the shell
+ * user, grabs the node with EVIOCGRAB so Android stops receiving that mouse, and streams its raw
+ * events here. Then ALL buttons, motion and wheel are published (and nothing else sees them), at the
+ * price that the mouse no longer works as a normal pointer. Nothing is re-injected; the touch-control
+ * mapper is meant to consume it. The grab ends when the helper process ends (stop(), app death,
+ * unplug), never persists.
  */
 class ShizukuEvdevReader(
     private val bus: InputEventBus,
+    /** Path of this app's APK; the exclusive-mouse helper process loads [MouseGrabHelper] from it. */
+    private val apkPath: () -> String,
     private val log: (String) -> Unit
 ) {
+    /**
+     * When true (read when a node starts streaming), the mouse is taken exclusively through
+     * [MouseGrabHelper] and ALL its buttons, motion and wheel are published; otherwise it's the
+     * read-only side-button reader. Change it, then stop()/start() to apply.
+     */
+    @Volatile var exclusive = false
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val processes = java.util.Collections.synchronizedSet(HashSet<Process>())
     private var job: Job? = null
@@ -213,28 +228,78 @@ class ShizukuEvdevReader(
         )
         var process: Process? = null
         try {
-            process = shell("cat '${node.path}'")
+            val wantGrab = exclusive
+            process = shell(
+                if (wantGrab) "CLASSPATH='${apkPath()}' exec app_process /system/bin ${MouseGrabHelper::class.java.name} '${node.path}'"
+                else "cat '${node.path}'"
+            )
             processes += process
-            // struct input_event is 24 bytes for a 64-bit reader, 16 for a 32-bit one; the `cat`
-            // process runs with the same bitness as this app.
-            val size = if (android.os.Process.is64Bit()) 24 else 16
+            // struct input_event is 24 bytes for a 64-bit reader, 16 for a 32-bit one; plain `cat` runs
+            // with the same bitness as this app. The helper reports its own size in its status line.
+            var size = if (android.os.Process.is64Bit()) 24 else 16
+            val raw = BufferedInputStream(process.inputStream, 24 * 64)
+            var grabbed = false
+            if (wantGrab) {
+                val status = readStatusLine(raw)
+                val parts = status.split(' ', limit = 3)
+                parts.getOrNull(1)?.toIntOrNull()?.let { size = it }
+                grabbed = parts[0] == "GRABBED"
+                log(
+                    if (grabbed) "Exclusive mouse ON for ${node.name} (${node.path}): Android no longer sees this mouse until the mapper stops."
+                    else "Couldn't take exclusive control of ${node.name}: ${parts.getOrNull(2) ?: status}. Reading only (Android still sees the mouse)."
+                )
+            }
             val base = size - 8 // type @ base, code @ base+2, value @ base+4
-            val input = DataInputStream(BufferedInputStream(process.inputStream, size * 64))
+            val input = DataInputStream(raw)
             val record = ByteArray(size)
+            var dx = 0
+            var dy = 0
             while (currentCoroutineContext().isActive) {
                 input.readFully(record)
                 val type = u16(record, base)
-                if (type != EV_KEY) continue
                 val code = u16(record, base + 2)
                 val value = s32(record, base + 4)
-                if (value == 2) continue // kernel auto-repeat
-                val button = sideButtonFor(code) ?: continue
-                bus.publish(
-                    RawInputEvent.Button(
-                        fingerprint, System.nanoTime(), CaptureTier.SHIZUKU, button,
-                        if (value == 1) KeyAction.DOWN else KeyAction.UP
-                    )
-                )
+                when (type) {
+                    EV_KEY -> {
+                        if (value == 2) continue // kernel auto-repeat
+                        // Side buttons are always published. Left/right/middle only when we own the mouse:
+                        // otherwise the app window / Accessibility already report them and they'd double up.
+                        val button = sideButtonFor(code) ?: (if (grabbed) pointerButtonFor(code) else null) ?: continue
+                        bus.publish(
+                            RawInputEvent.Button(
+                                fingerprint, System.nanoTime(), CaptureTier.SHIZUKU, button,
+                                if (value == 1) KeyAction.DOWN else KeyAction.UP
+                            )
+                        )
+                    }
+                    EV_REL -> if (grabbed) {
+                        when (code) {
+                            REL_X -> dx += value
+                            REL_Y -> dy += value
+                            REL_WHEEL -> if (value != 0) bus.publish(
+                                RawInputEvent.Scroll(
+                                    fingerprint, System.nanoTime(), CaptureTier.SHIZUKU,
+                                    if (value > 0) ScrollDirection.UP else ScrollDirection.DOWN,
+                                    kotlin.math.abs(value).toFloat()
+                                )
+                            )
+                            REL_HWHEEL -> if (value != 0) bus.publish(
+                                RawInputEvent.Scroll(
+                                    fingerprint, System.nanoTime(), CaptureTier.SHIZUKU,
+                                    if (value > 0) ScrollDirection.RIGHT else ScrollDirection.LEFT,
+                                    kotlin.math.abs(value).toFloat()
+                                )
+                            )
+                        }
+                    }
+                    EV_SYN -> if (grabbed && code == SYN_REPORT && (dx != 0 || dy != 0)) {
+                        bus.publish(
+                            RawInputEvent.Motion(fingerprint, System.nanoTime(), CaptureTier.SHIZUKU, dx.toFloat(), dy.toFloat())
+                        )
+                        dx = 0
+                        dy = 0
+                    }
+                }
             }
         } catch (e: Exception) {
             // One unreadable/disconnected node must not stop the others (or the app). Say why in the
@@ -252,6 +317,25 @@ class ShizukuEvdevReader(
         }
     }
 
+    /** Reads the helper's first stdout line ("GRABBED 24" / "READONLY 24 reason"); EOF means it died. */
+    private fun readStatusLine(input: java.io.InputStream): String {
+        val text = StringBuilder()
+        while (text.length < 400) {
+            val b = input.read()
+            if (b < 0) throw java.io.EOFException("helper exited before reporting status")
+            if (b == '\n'.code) break
+            text.append(b.toChar())
+        }
+        return text.toString().trim()
+    }
+
+    private fun pointerButtonFor(code: Int): MouseButton? = when (code) {
+        BTN_LEFT -> MouseButton.LEFT
+        BTN_RIGHT -> MouseButton.RIGHT
+        BTN_MIDDLE -> MouseButton.MIDDLE
+        else -> null
+    }
+
     private fun sideButtonFor(code: Int): MouseButton? = when (code) {
         BTN_SIDE, BTN_BACK -> MouseButton.BACK
         BTN_EXTRA, BTN_FORWARD -> MouseButton.FORWARD
@@ -267,8 +351,18 @@ class ShizukuEvdevReader(
     private data class Node(val path: String, val name: String, val vendor: Int, val product: Int)
 
     private companion object {
+        const val EV_SYN = 0x00
         const val EV_KEY = 0x01
+        const val EV_REL = 0x02
+        const val SYN_REPORT = 0
+        const val REL_X = 0x00
+        const val REL_Y = 0x01
+        const val REL_HWHEEL = 0x06
+        const val REL_WHEEL = 0x08
         // linux/input-event-codes.h
+        const val BTN_LEFT = 0x110
+        const val BTN_RIGHT = 0x111
+        const val BTN_MIDDLE = 0x112
         const val BTN_FORWARD = 0x115
         const val BTN_BACK = 0x116
         const val BTN_SIDE = 0x113

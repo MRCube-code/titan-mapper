@@ -26,6 +26,9 @@
 # Keep HiddenApiBypass
 -keep class org.lsposed.hiddenapibypass.** { *; }
 
+# Exclusive-mouse helper: launched by name through `app_process` under Shizuku, so R8 can't see its entry point.
+-keep class com.titanmapper.service.tier.MouseGrabHelper { public static void main(java.lang.String[]); }
+
 # WorkManager worker classes
 -keep class * extends androidx.work.Worker
 -keep class * extends androidx.work.CoroutineWorker

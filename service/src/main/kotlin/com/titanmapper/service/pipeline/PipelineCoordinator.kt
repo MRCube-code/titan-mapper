@@ -89,7 +89,7 @@ class PipelineCoordinator @Inject constructor(
     // needs a safe publication guarantee even though nothing outside the actor ever writes it.
     @Volatile private var engine: MappingEngine? = null
     /** Sees M4/M5 system-wide through Shizuku (read-only); see [ShizukuEvdevReader]. */
-    private val evdevReader = com.titanmapper.service.tier.ShizukuEvdevReader(bus) { message ->
+    private val evdevReader = com.titanmapper.service.tier.ShizukuEvdevReader(bus, { shizukuTier.apkPath }) { message ->
         eventLog.log(LogLevel.INFO, "Shizuku evdev", message)
     }
     private val pointerTransform = PointerTransform(com.titanmapper.core.model.SensitivityPreset.DEFAULT)
@@ -106,6 +106,7 @@ class PipelineCoordinator @Inject constructor(
     private sealed interface PipelineCommand {
         data class Event(val event: RawInputEvent) : PipelineCommand
         data class ApplyProfile(val profile: MappingProfile?) : PipelineCommand
+        data class SetExclusiveMouse(val enabled: Boolean) : PipelineCommand
         data object HealthCheck : PipelineCommand
         data object IdleCheck : PipelineCommand
     }
@@ -186,12 +187,15 @@ class PipelineCoordinator @Inject constructor(
         merge(
             bus.events.map<RawInputEvent, PipelineCommand> { PipelineCommand.Event(it) },
             profileUpdates().map<MappingProfile?, PipelineCommand> { PipelineCommand.ApplyProfile(it) },
+            settings.settings.map { it.exclusiveMouse }.distinctUntilChanged()
+                .map<Boolean, PipelineCommand> { PipelineCommand.SetExclusiveMouse(it) },
             healthTicks.map<Unit, PipelineCommand> { PipelineCommand.HealthCheck },
             idleTicks.map<Unit, PipelineCommand> { PipelineCommand.IdleCheck }
         ).collect { command ->
             when (command) {
                 is PipelineCommand.Event -> handleEvent(command.event)
                 is PipelineCommand.ApplyProfile -> applyProfile(command.profile)
+                is PipelineCommand.SetExclusiveMouse -> applyExclusiveMouse(command.enabled)
                 PipelineCommand.HealthCheck -> handleHealthCheck()
                 PipelineCommand.IdleCheck -> handleIdleCheck()
             }
@@ -232,6 +236,12 @@ class PipelineCoordinator @Inject constructor(
         lastEventAtNanos = System.nanoTime()
         val backend = activeBackend ?: return
         val currentEngine = engine ?: return
+        if (event is RawInputEvent.Motion && event.sourceTier == CaptureTier.SHIZUKU) {
+            // Raw motion from the exclusively-grabbed mouse. Android no longer sees that mouse, so
+            // injecting it back as relative-pointer events would only flood the binder; it is
+            // reserved for the touch-control mapper (mouse look). Dropped for now.
+            return
+        }
         if (event is RawInputEvent.Motion) {
             pointerTransform.transform(event.deltaX, event.deltaY, pointerDelta)
             // Pointer deltas bypass binding resolution entirely -> straight to the sink as
@@ -258,15 +268,27 @@ class PipelineCoordinator @Inject constructor(
 
     private var lastEvdevAttemptNanos = 0L
 
+    /** Applies the "Exclusive mouse" setting: restart the evdev reader so it (un)grabs the mouse. */
+    private suspend fun applyExclusiveMouse(enabled: Boolean) {
+        if (evdevReader.exclusive == enabled) return
+        evdevReader.exclusive = enabled
+        if (activeBackend == null) return
+        engine?.releaseAll() // a button held across the hand-over would otherwise never see its UP
+        evdevReader.stop() // kills the helper process, which releases the grab
+        eventLog.log(LogLevel.INFO, "Pipeline", if (enabled) "Exclusive mouse requested" else "Exclusive mouse turned off")
+        if (shizukuTier.isReady()) evdevReader.start() // otherwise the periodic retry starts it
+    }
+
     /**
      * Keeps M4/M5 capture alive: the evdev reader is only started once when the mapper starts, so
      * if Shizuku wasn't running yet then, or the reader's node later died (a 2.4G mouse sleeping /
-     * reconnecting), M4/M5 silently stopped working until the mapper was restarted. Retry every 15 s.
+     * reconnecting, or replugging it into the OTG port), M4/M5 silently stopped working until the
+     * mapper was restarted. Retry every 5 s (one health tick), quietly.
      */
     private suspend fun maintainEvdevReader(backend: TierBackend) {
         if (evdevReader.isRunning) return
         val now = System.nanoTime()
-        if (now - lastEvdevAttemptNanos < 15_000_000_000L) return
+        if (now - lastEvdevAttemptNanos < 5_000_000_000L) return
         lastEvdevAttemptNanos = now
         val shizukuOk = shizukuTier.isReady() ||
             (backend.tier != CaptureTier.SHIZUKU && shizukuTier.startIfPermitted())
@@ -346,7 +368,10 @@ class PipelineCoordinator @Inject constructor(
         // With Shizuku available, also read the mouse's raw side-button presses so M4/M5 work in
         // every app, not just while Titan Mapper is open. Read-only: Android still also performs
         // Back/Forward itself.
-        if (backend.tier == CaptureTier.SHIZUKU || borrowShizuku) evdevReader.start()
+        if (backend.tier == CaptureTier.SHIZUKU || borrowShizuku) {
+            evdevReader.exclusive = settings.settings.first().exclusiveMouse
+            evdevReader.start()
+        }
         _state.value = _state.value.copy(activeTier = tier, message = null)
         eventLog.log(LogLevel.INFO, "Pipeline", "Started on ${tier.name} tier")
         return true

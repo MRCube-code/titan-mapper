@@ -38,6 +38,9 @@ class ShizukuTier @Inject constructor(
 
     override val tier = CaptureTier.SHIZUKU
 
+    /** This app's APK, from which Shizuku-started helper processes load classes. */
+    val apkPath: String get() = context.applicationInfo.sourceDir
+
     @Volatile private var inputManagerBinder: android.os.IInterface? = null
     @Volatile private var injectMethod: Method? = null
 

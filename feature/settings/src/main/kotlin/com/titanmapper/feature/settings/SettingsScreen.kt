@@ -214,6 +214,13 @@ private fun BehaviorSection(state: SettingsUiState, onEvent: (SettingsUiEvent) -
         }
         LabeledSwitch("Automatic profile switching", state.settings.autoProfileSwitch) { onEvent(SettingsUiEvent.SetAutoProfileSwitch(it)) }
         LabeledSwitch("Start service on boot", state.settings.startServiceOnBoot) { onEvent(SettingsUiEvent.SetStartOnBoot(it)) }
+        LabeledSwitch("Exclusive mouse (needs Shizuku)", state.settings.exclusiveMouse) { onEvent(SettingsUiEvent.SetExclusiveMouse(it)) }
+        Text(
+            "While the mapper runs, Android stops seeing your mouse: M4/M5 no longer go Back/Forward, " +
+                "and the cursor, clicks and wheel stop working normally (use the touchscreen). Only Titan Mapper " +
+                "receives them. Stop the mapper, turn this off, or unplug the mouse to get it back.",
+            style = MaterialTheme.typography.bodySmall
+        )
     }
 }
 
@@ -282,3 +289,4 @@ private fun LabeledSwitch(label: String, checked: Boolean, onCheckedChange: (Boo
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
+

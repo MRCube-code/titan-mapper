@@ -23,6 +23,9 @@ data class AppSettings(
     /** Shows the real floating radial keymap overlay (OverlayMenuManager, :service) while the
      *  input service is running. Still gated at runtime by Settings.canDrawOverlays(). */
     val showOverlayMenu: Boolean = false,
+    /** Takes the mouse away from Android (EVIOCGRAB via Shizuku) while the mapper runs, so its
+     *  buttons/motion only reach Titan Mapper. Off by default: the mouse stops working normally. */
+    val exclusiveMouse: Boolean = false,
     val updateChannelUrl: String = ""
 ) {
     companion object {

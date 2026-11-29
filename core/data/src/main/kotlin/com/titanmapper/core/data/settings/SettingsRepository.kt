@@ -42,6 +42,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val idleMinutes = intPreferencesKey("idle_teardown_minutes")
         val boot = booleanPreferencesKey("start_on_boot")
         val overlayMenu = booleanPreferencesKey("show_overlay_menu")
+        val exclusiveMouse = booleanPreferencesKey("exclusive_mouse")
         val updateUrl = stringPreferencesKey("update_url")
     }
 
@@ -64,6 +65,7 @@ class SettingsRepositoryImpl @Inject constructor(
             prefs[Keys.idleMinutes] = next.idleTeardownMinutes
             prefs[Keys.boot] = next.startServiceOnBoot
             prefs[Keys.overlayMenu] = next.showOverlayMenu
+            prefs[Keys.exclusiveMouse] = next.exclusiveMouse
             prefs[Keys.updateUrl] = next.updateChannelUrl
         }
     }
@@ -89,6 +91,7 @@ class SettingsRepositoryImpl @Inject constructor(
             idleTeardownMinutes = this[Keys.idleMinutes] ?: d.idleTeardownMinutes,
             startServiceOnBoot = this[Keys.boot] ?: d.startServiceOnBoot,
             showOverlayMenu = this[Keys.overlayMenu] ?: d.showOverlayMenu,
+            exclusiveMouse = this[Keys.exclusiveMouse] ?: d.exclusiveMouse,
             updateChannelUrl = this[Keys.updateUrl] ?: d.updateChannelUrl
         )
     }
