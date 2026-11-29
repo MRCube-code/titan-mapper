@@ -55,7 +55,7 @@ class ShizukuEvdevReader(
             return@withContext false
         }
         if (nodes.isEmpty()) {
-            log("No mouse input node found (is the mouse connected?). M4/M5 are only seen while Titan Mapper is open.")
+            log("No mouse input node found. M4/M5 are only seen while Titan Mapper is open.")
             return@withContext false
         }
         job = scope.launch { nodes.map { node -> launch { stream(node) } }.joinAll() }
@@ -82,13 +82,17 @@ class ShizukuEvdevReader(
 
     private fun listMouseNodes(): List<Node> {
         val process = shell("cat /proc/bus/input/devices")
+        var errorText = ""
         val text = try {
-            process.inputStream.bufferedReader().readText()
+            val out = process.inputStream.bufferedReader().readText()
+            if (out.isBlank()) errorText = process.errorStream.bufferedReader().readText().trim()
+            out
         } finally {
             process.destroy()
         }
         val nodes = mutableListOf<Node>()
-        var name = ""; var vendor = 0; var product = 0; var handlers = ""
+        val seen = mutableListOf<String>() // every device with an event node, for diagnostics
+        var name = ""; var vendor = 0; var product = 0; var handlers = ""; var rel = 0L
         for (line in (text + "\n\n").lines()) {
             when {
                 line.startsWith("N: Name=") -> name = line.substringAfter("=").trim('"')
@@ -97,14 +101,29 @@ class ShizukuEvdevReader(
                     Regex("Product=([0-9a-fA-F]+)").find(line)?.let { product = it.groupValues[1].toInt(16) }
                 }
                 line.startsWith("H: Handlers=") -> handlers = line.substringAfter("=")
+                // B: REL=<hex words, most significant first>; the last word holds REL_X (bit 0) and REL_Y (bit 1).
+                line.startsWith("B: REL=") ->
+                    rel = line.substringAfter("=").trim().split(' ').lastOrNull()?.toLongOrNull(16) ?: 0L
                 line.isBlank() -> {
                     val event = Regex("event\\d+").find(handlers)?.value
-                    if (event != null && name.isNotBlank() && handlers.contains("mouse")) {
-                        nodes += Node("/dev/input/$event", name, vendor, product)
+                    if (event != null && name.isNotBlank()) {
+                        seen += "$name($event${if (rel != 0L) ",REL" else ""})"
+                        // Many Android kernels never print a "mouse" handler (no mousedev), so don't rely
+                        // on it: a pointing device is one that reports relative X and Y movement.
+                        if (handlers.contains("mouse") || (rel and 3L) == 3L) {
+                            nodes += Node("/dev/input/$event", name, vendor, product)
+                        }
                     }
-                    name = ""; vendor = 0; product = 0; handlers = ""
+                    name = ""; vendor = 0; product = 0; handlers = ""; rel = 0L
                 }
             }
+        }
+        if (nodes.isEmpty()) {
+            log(
+                if (text.isBlank()) "Reading /proc/bus/input/devices through Shizuku returned nothing" +
+                    (if (errorText.isNotEmpty()) " ($errorText)" else "")
+                else "Input devices Shizuku can see: ${seen.joinToString().ifEmpty { "none with an event node" }}"
+            )
         }
         return nodes
     }
@@ -142,8 +161,17 @@ class ShizukuEvdevReader(
                     )
                 )
             }
-        } catch (_: Exception) {
-            // One unreadable/disconnected node must not stop the others (or the app).
+        } catch (e: Exception) {
+            // One unreadable/disconnected node must not stop the others (or the app). Say why in the
+            // log (e.g. "Permission denied") unless this is just our own stop().
+            if (currentCoroutineContext().isActive) {
+                val reason = try {
+                    process?.errorStream?.bufferedReader()?.readText()?.trim().orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                log("Stopped reading ${node.path}: ${e.javaClass.simpleName}${if (reason.isNotEmpty()) " ($reason)" else ""}")
+            }
         } finally {
             process?.let { processes -= it; it.destroy() }
         }
