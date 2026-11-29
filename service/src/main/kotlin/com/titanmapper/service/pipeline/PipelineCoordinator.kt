@@ -88,6 +88,10 @@ class PipelineCoordinator @Inject constructor(
     // whatever thread a capture tier's synchronous callback runs on, so the reference itself
     // needs a safe publication guarantee even though nothing outside the actor ever writes it.
     @Volatile private var engine: MappingEngine? = null
+    /** Sees M4/M5 system-wide through Shizuku (read-only); see [ShizukuEvdevReader]. */
+    private val evdevReader = com.titanmapper.service.tier.ShizukuEvdevReader(bus) { message ->
+        eventLog.log(LogLevel.INFO, "Shizuku evdev", message)
+    }
     private val pointerTransform = PointerTransform(com.titanmapper.core.model.SensitivityPreset.DEFAULT)
     private val pointerDelta = FloatArray(2)
     private var lastEventAtNanos = System.nanoTime()
@@ -162,6 +166,7 @@ class PipelineCoordinator @Inject constructor(
                 engine?.releaseAll()
                 activeBackend?.stop()
                 shizukuTier.stop()
+                evdevReader.stop()
                 engine = null
                 activeBackend = null
                 performanceMonitor.stop()
@@ -289,6 +294,7 @@ class PipelineCoordinator @Inject constructor(
         engine?.releaseAll()
         activeBackend?.stop()
         shizukuTier.stop() // also releases it if it was only borrowed for key output
+        evdevReader.stop()
         activeBackend = null
         engine = null
 
@@ -319,6 +325,10 @@ class PipelineCoordinator @Inject constructor(
         }
         newEngine.setProfile(currentProfile)
         engine = newEngine
+        // With Shizuku available, also read the mouse's raw side-button presses so M4/M5 work in
+        // every app, not just while Titan Mapper is open. Read-only: Android still also performs
+        // Back/Forward itself.
+        if (backend.tier == CaptureTier.SHIZUKU || borrowShizuku) evdevReader.start()
         _state.value = _state.value.copy(activeTier = tier, message = null)
         eventLog.log(LogLevel.INFO, "Pipeline", "Started on ${tier.name} tier")
         return true

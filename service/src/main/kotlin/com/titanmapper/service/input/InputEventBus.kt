@@ -47,6 +47,9 @@ class InputEventBus @Inject constructor() : InputEventStream {
 
     /** Non-suspending publish for use directly on a capture thread/callback. */
     fun publish(event: RawInputEvent) {
+        // M4/M5 can now reach the bus through more than one capture path at once (the app window's
+        // key event, and the Shizuku evdev reader). Drop the second copy so one press fires once.
+        if (event is RawInputEvent.Button && isDuplicateSideButton(event)) return
         val publishedSoFar = published.incrementAndGet()
         _events.tryEmit(event)
         val overflow = publishedSoFar - consumed.get() - BUFFER_CAPACITY
@@ -62,7 +65,22 @@ class InputEventBus @Inject constructor() : InputEventStream {
         consumed.incrementAndGet()
     }
 
+    /** Last time a Back/Forward DOWN or UP passed, per (button, action) slot. */
+    private val lastSideEventNanos =
+        java.util.concurrent.atomic.AtomicLongArray(2 * com.titanmapper.core.model.MouseButton.entries.size)
+
+    private fun isDuplicateSideButton(event: RawInputEvent.Button): Boolean {
+        if (event.button != com.titanmapper.core.model.MouseButton.BACK &&
+            event.button != com.titanmapper.core.model.MouseButton.FORWARD
+        ) return false
+        val slot = event.button.ordinal * 2 + if (event.action == com.titanmapper.core.model.KeyAction.DOWN) 1 else 0
+        val now = System.nanoTime()
+        val previous = lastSideEventNanos.getAndSet(slot, now)
+        return previous != 0L && now - previous < SIDE_BUTTON_DEDUPE_NANOS
+    }
+
     private companion object {
         const val BUFFER_CAPACITY = 64
+        const val SIDE_BUTTON_DEDUPE_NANOS = 100_000_000L // 100 ms
     }
 }
